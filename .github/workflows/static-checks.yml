@@ -1,0 +1,45 @@
+# Static checks for GitHub Pages sites. $0: free public actions only. Third-party actions are pinned to commit SHAs.
+name: static-checks
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "0 13 * * 1"   # weekly re-scan, Mondays 13:00 UTC
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Secret scan (gitleaks 8.21.2, checksum-verified, full history)
+        run: |
+          curl -sSL -o gl.tgz https://github.com/gitleaks/gitleaks/releases/download/v8.21.2/gitleaks_8.21.2_linux_x64.tar.gz
+          echo "5bc41815076e6ed6ef8fbecc9d9b75bcae31f39029ceb55da08086315316e3ba  gl.tgz" | sha256sum -c -
+          tar xzf gl.tgz gitleaks && rm gl.tgz
+          ./gitleaks git . --redact --no-banner --exit-code 1
+      - name: Block Stripe/API secrets in client code
+        run: |
+          if grep -rIEn '(sk|rk)_(live|test)_[A-Za-z0-9]{10,}|whsec_[A-Za-z0-9]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|ghp_[A-Za-z0-9]{36}' --exclude-dir=.git --exclude=gitleaks .; then echo "::error::secret-like string found"; exit 1; fi
+      - name: Block paid files at public paths
+        run: |
+          if git ls-files | grep -E '(^|/)(thanks-[0-9a-f]+|dl/[0-9a-f]{16,})/.*\.(pdf|zip|xlsx|ods|docx)$'; then echo "::error::paid file committed to a public path; deliver via Shopify/paygate"; exit 1; fi
+      - name: External scripts must have SRI
+        run: |
+          bad=$(grep -rIEho '<script[^>]+src="https?://[^"]+"[^>]*>' --include=*.html . | grep -v 'integrity=' || true)
+          if [ -n "$bad" ]; then echo "$bad"; echo "::error::external script without integrity="; exit 1; fi
+      - name: Every page has a CSP meta tag
+        run: |
+          miss=$(grep -rIL 'Content-Security-Policy' --include=*.html . || true)
+          if [ -n "$miss" ]; then echo "$miss"; echo "::error::pages without CSP meta"; exit 1; fi
+      - name: Link check (lychee)
+        uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2.9.0
+        with:
+          args: --no-progress --accept 200,206,403,429 --exclude-path '404\.html$' --exclude 'buy\.stripe\.com' --exclude 'formsubmit\.co' --exclude 'amazon\.com' --exclude 'example\.com' './**/*.html'
+          fail: true
